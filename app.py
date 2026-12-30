@@ -12,7 +12,7 @@ from pypdf import PdfReader
 
 API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 app = Flask(__name__)
-chunks = []  # text of the uploaded PDF, kept in memory
+chunks = []  # text of the uploaded file, kept in memory
 file_name = ""
 
 STOP_WORDS = {"a", "an", "the", "is", "are", "does", "do", "he", "she", "his",
@@ -25,7 +25,7 @@ PAGE = """
 <body style="font-family:Arial;max-width:700px;margin:40px auto;padding:0 15px">
 <h1>RAG Document Assistant</h1>
 <form method="post" enctype="multipart/form-data">
-  <p><input type="file" name="pdf" accept=".pdf">
+  <p><input type="file" name="pdf" accept=".pdf,.jpg,.jpeg,.png">
   {% if file_name %}<br>Loaded: {{ file_name }}{% endif %}</p>
   <p><input name="question" placeholder="Ask a question" required
      style="width:75%;padding:8px">
@@ -91,9 +91,17 @@ def ask_llm(question, context):
     ])
 
 
+def describe_image(data, kind="jpeg"):
+    url = f"data:image/{kind};base64," + base64.b64encode(data).decode()
+    return call_groq("qwen/qwen3.8-27b", [{"role": "user", "content": [
+        {"type": "text", "text":
+            "Write all text in this image, then describe it briefly."},
+        {"type": "image_url", "image_url": {"url": url}},
+    ]}])
+
+
 def read_images(reader, limit=5):
     results = []
-    used = 0
     for number, page in enumerate(reader.pages, 1):
         resources = page.get("/Resources", {})
         for ref in resources.get("/XObject", {}).values():
@@ -103,17 +111,26 @@ def read_images(reader, limit=5):
             if "/DCTDecode" not in str(item.get("/Filter")):
                 continue  # only JPEG images
             data = item.get_data()
-            if len(data) > 3_000_000 or used >= limit:
+            if len(data) > 3_000_000 or len(results) >= limit:
                 continue
-            used += 1
-            url = "data:image/jpeg;base64," + base64.b64encode(data).decode()
-            text = call_groq("qwen/qwen3.8-27b", [{"role": "user", "content": [
-                {"type": "text", "text":
-                    "Write all text in this image, then describe it briefly."},
-                {"type": "image_url", "image_url": {"url": url}},
-            ]}])
-            results.append(f"Image on page {number}: {text}")
+            results.append(f"Image on page {number}: {describe_image(data)}")
     return results
+
+
+def read_file(upload):
+    name = upload.filename.lower()
+    if name.endswith((".jpg", ".jpeg", ".png")):
+        data = upload.read()
+        if len(data) > 3_000_000:
+            raise ValueError("Image is too big. Use one under 3 MB.")
+        kind = "png" if name.endswith(".png") else "jpeg"
+        return split_text("Image: " + describe_image(data, kind))
+    reader = PdfReader(upload)
+    text = "\n".join(p.extract_text() or "" for p in reader.pages)
+    result = split_text(text.strip())
+    for description in read_images(reader):
+        result += split_text(description)
+    return result
 
 
 @app.route("/", methods=["GET", "POST"])
@@ -122,27 +139,22 @@ def home():
     answer, sources = "", []
     if request.method == "POST":
         try:
-            pdf = request.files.get("pdf")
-            if pdf and pdf.filename:
-                reader = PdfReader(pdf)
-                text = "\n".join(p.extract_text() or "" for p in reader.pages)
-                chunks = split_text(text.strip())
-                for description in read_images(reader):
-                    chunks += split_text(description)
-                file_name = pdf.filename
+            upload = request.files.get("pdf")
+            if upload and upload.filename:
+                chunks, file_name = [], ""
+                chunks = read_file(upload)
+                file_name = upload.filename
             question = request.form["question"]
             if not chunks:
-                answer = "Please upload a PDF that contains selectable text."
+                answer = "Please upload a PDF or an image."
             else:
-                matches = search(question)
-                if not matches:
-                    answer = "No matching text found. Try different words."
-                else:
-                    context = "\n\n".join(chunks[i] for i in matches)
-                    answer = ask_llm(question, context)
-                    sources = [(i + 1, chunks[i]) for i in matches]
+                # if no words match, send the first 3 chunks
+                matches = search(question) or list(range(len(chunks)))[:3]
+                context = "\n\n".join(chunks[i] for i in matches)
+                answer = ask_llm(question, context)
+                sources = [(i + 1, chunks[i]) for i in matches]
         except urllib.error.HTTPError as error:
-            answer = f"API error {error.code}. Check your key."
+            answer = f"API error {error.code}. Please try again or check your key."
         except Exception as error:
             answer = f"Something went wrong: {error}"
     return render_template_string(
