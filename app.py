@@ -1,3 +1,4 @@
+import base64
 import json
 import math
 import os
@@ -65,20 +66,10 @@ def search(question, top=3):
     return [i for score, i in ranked[:top] if score > 0]
 
 
-def ask_llm(question, context):
-    body = {
-        "model": "openai/gpt-oss-20b",
-        "messages": [
-            {"role": "system", "content":
-                "Answer only from the context. If the answer is not there, "
-                "say you could not find it in the document. Use plain text."},
-            {"role": "user", "content":
-                f"Context:\n{context}\n\nQuestion: {question}"},
-        ],
-    }
+def call_groq(model, messages):
     req = urllib.request.Request(
         "https://api.groq.com/openai/v1/chat/completions",
-        data=json.dumps(body).encode(),
+        data=json.dumps({"model": model, "messages": messages}).encode(),
         headers={
             "Authorization": f"Bearer {API_KEY}",
             "Content-Type": "application/json",
@@ -86,7 +77,43 @@ def ask_llm(question, context):
         },
     )
     with urllib.request.urlopen(req, timeout=60) as response:
-        return json.load(response)["choices"][0]["message"]["content"]
+        reply = json.load(response)["choices"][0]["message"]["content"]
+    return re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL).strip()
+
+
+def ask_llm(question, context):
+    return call_groq("openai/gpt-oss-20b", [
+        {"role": "system", "content":
+            "Answer only from the context. If the answer is not there, "
+            "say you could not find it in the document. Use plain text."},
+        {"role": "user", "content":
+            f"Context:\n{context}\n\nQuestion: {question}"},
+    ])
+
+
+def read_images(reader, limit=5):
+    results = []
+    used = 0
+    for number, page in enumerate(reader.pages, 1):
+        resources = page.get("/Resources", {})
+        for ref in resources.get("/XObject", {}).values():
+            item = ref.get_object()
+            if item.get("/Subtype") != "/Image":
+                continue
+            if "/DCTDecode" not in str(item.get("/Filter")):
+                continue  # only JPEG images
+            data = item.get_data()
+            if len(data) > 3_000_000 or used >= limit:
+                continue
+            used += 1
+            url = "data:image/jpeg;base64," + base64.b64encode(data).decode()
+            text = call_groq("qwen/qwen3.8-27b", [{"role": "user", "content": [
+                {"type": "text", "text":
+                    "Write all text in this image, then describe it briefly."},
+                {"type": "image_url", "image_url": {"url": url}},
+            ]}])
+            results.append(f"Image on page {number}: {text}")
+    return results
 
 
 @app.route("/", methods=["GET", "POST"])
@@ -100,6 +127,8 @@ def home():
                 reader = PdfReader(pdf)
                 text = "\n".join(p.extract_text() or "" for p in reader.pages)
                 chunks = split_text(text.strip())
+                for description in read_images(reader):
+                    chunks += split_text(description)
                 file_name = pdf.filename
             question = request.form["question"]
             if not chunks:
