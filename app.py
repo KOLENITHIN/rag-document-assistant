@@ -148,11 +148,15 @@ def home():
             if not chunks:
                 answer = "Please upload a PDF or an image."
             else:
-                # if no words match, send the first 3 chunks
-                matches = search(question) or list(range(len(chunks)))[:3]
-                context = "\n\n".join(chunks[i] for i in matches)
-                answer = ask_llm(question, context)
-                sources = [(i + 1, chunks[i]) for i in matches]
+              if len(chunks) <= 8:
+                  matches = list(range(len(chunks)))  # short file: use all
+              else:
+                  matches = search(question) or [0, 1, 2]
+              context = "\n\n".join(chunks[i] for i in matches)
+              answer = ask_llm(question, context)
+              sources = [(i + 1, chunks[i]) for i in matches]
+            
+              
         except urllib.error.HTTPError as error:
             answer = f"API error {error.code}. Please try again or check your key."
         except Exception as error:
