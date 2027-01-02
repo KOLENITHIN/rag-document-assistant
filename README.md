@@ -22,6 +22,8 @@ git clone https://github.com/KOLENITHIN/rag-document-assistant.git
 ```
 
 ### 2. Open the project folder
+If you downloaded the ZIP, the folder is named `rag-document-assistant-main`.
+
 ```
 cd rag-document-assistant
 ```
@@ -34,7 +36,7 @@ venv\Scripts\activate
 
 ### 4. Install the requirements
 ```
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 ### 5. Set your Groq API key
@@ -47,11 +49,14 @@ set GROQ_API_KEY=your_key
 python app.py
 ```
 
+Then open http://127.0.0.1:5000 in your browser.
+```
+
 Open http://127.0.0.1:5000 in your browser, upload a PDF or image, and ask a question.
 
 Press **Ctrl + C** to stop the app.
 
-## Limitations
+### Limitations:
 - Inside PDFs, only JPEG images are read (up to 5 per file).
 - Images larger than 3 MB are not supported.
 - Keyword search can miss words with similar meanings.
